@@ -1,6 +1,6 @@
 import { MODULE_ID, getSetting } from './settings.js';
 import { keepPropertiesOverride } from './system.js';
-import { deletionKeys } from './utils.js';
+import { deletionKeys, parsePropertyList } from './utils.js';
 
 const ALWAYS_LOCAL = [
 	`flags.${MODULE_ID}`,
@@ -33,14 +33,55 @@ function pathMatches(path, rule) {
 	return path === rule || path.startsWith(`${rule}.`) || rule.startsWith(`${path}.`);
 }
 
+// Sets such as dnd5e's `system.properties` are saved as arrays of strings.
+function isStringList(value) {
+	return Array.isArray(value) && value.every((entry) => typeof entry === 'string');
+}
+
+/**
+ * Takes the named entries of a string list from `local`, and every other entry from `base`.
+ */
+function mergeListEntries(base, local, entries) {
+	const merged = base.filter((entry) => !entries.has(entry) || local.includes(entry));
+	for (const entry of local) if (entries.has(entry) && !merged.includes(entry)) merged.push(entry);
+	return merged;
+}
+
+/**
+ * Groups exceptions that name a single list entry, such as `system.properties.material`, by the path of their list.
+ */
+function getEntryRules(localPaths) {
+	const rules = new Map();
+	for (const path of localPaths) {
+		const idx = path.lastIndexOf('.');
+		if (idx < 1) continue;
+		const listPath = path.slice(0, idx);
+		if (!rules.has(listPath)) rules.set(listPath, new Set());
+		rules.get(listPath).add(path.slice(idx + 1));
+	}
+	return rules;
+}
+
+/**
+ * Applies the single list entries that `itemData` overrides to `target`, a source based on the template.
+ */
+function applyLocalListEntries(target, itemData, localPaths) {
+	for (const [path, entries] of getEntryRules(localPaths)) {
+		const local = foundry.utils.getProperty(itemData, path);
+		const base = foundry.utils.getProperty(target, path);
+		if (!isStringList(local) || !isStringList(base)) continue;
+		foundry.utils.setProperty(target, path, mergeListEntries(base, local, entries));
+	}
+	return target;
+}
+
 export function getLocalPaths(keepEmbedded, itemData) {
 	const additional = getSetting('linkHeader') ? [] : ['name', 'img'];
-	const exceptions = getSetting('linkPropertyExceptions');
 	return [
 		...ALWAYS_LOCAL,
 		...keepPropertiesOverride(itemData),
 		...additional,
-		...(exceptions !== '' ? exceptions.split(',').map((p) => p.trim()).filter(Boolean) : []),
+		...parsePropertyList(getSetting('linkPropertyExceptions')),
 		...(keepEmbedded ? Object.values(CONFIG.Item.documentClass.metadata.embedded) : []),
 	];
 }
@@ -92,7 +133,9 @@ function preserveEffectDisabled(itemData, inherited) {
 
 export function createChanges(itemData, baseItemData, ignoreEmbedded = true, { preserveEffectState = false } = {}) {
 	const source = removeLocalProperties(foundry.utils.deepClone(itemData), itemData, true);
-	const baseItemSource = removeLocalProperties(foundry.utils.deepClone(baseItemData), itemData, ignoreEmbedded);
+	const baseItemSource = foundry.utils.deepClone(baseItemData);
+	applyLocalListEntries(baseItemSource, itemData, getLocalPaths(ignoreEmbedded, itemData));
+	removeLocalProperties(baseItemSource, itemData, ignoreEmbedded);
 	if (preserveEffectState && !ignoreEmbedded) preserveEffectDisabled(itemData, baseItemSource);
 	const diff = foundry.utils.diffObject(source, baseItemSource);
 	const deletions = deletionKeys(source, baseItemSource);
@@ -120,6 +163,7 @@ export function createEffectiveSource(itemData, baseItemData, keepEmbedded = tru
 		overwrite: true,
 		performDeletions: true,
 	});
+	applyLocalListEntries(effective, itemData, getLocalPaths(keepEmbedded, itemData));
 	if (preserveEffectState && !keepEmbedded) preserveEffectDisabled(itemData, effective);
 	return rewriteEmbeddedOrigins(effective, origin);
 }
@@ -147,6 +191,7 @@ export function createUnlinkUpdate(itemData, baseItemData, { origin, preserveEff
 
 export function filterUpdateToLocal(changes, itemData, { allowLinkFlags = true } = {}) {
 	const localPaths = getLocalPaths(true, itemData);
+	const entryRules = getEntryRules(localPaths);
 	const flat = foundry.utils.flattenObject(foundry.utils.expandObject(changes));
 	const filtered = {};
 	for (const [path, value] of Object.entries(flat)) {
@@ -159,9 +204,17 @@ export function filterUpdateToLocal(changes, itemData, { allowLinkFlags = true }
 			filtered[path] = value;
 			continue;
 		}
-		if (localPaths.some((rule) => pathMatches(normalized, rule))) {
-			filtered[path] = value;
+		if (!localPaths.some((rule) => pathMatches(normalized, rule))) continue;
+		// Only some entries of this list are local: keep the current value of all others.
+		const entries = entryRules.get(normalized);
+		const current = foundry.utils.getProperty(itemData._source ?? itemData, normalized);
+		const isWhollyLocal = localPaths.some((rule) => normalized === rule || normalized.startsWith(`${rule}.`));
+		if (entries && !isWhollyLocal && isStringList(value) && isStringList(current)) {
+			const merged = mergeListEntries(current, value, entries);
+			if (!foundry.utils.objectsEqual({ merged }, { merged: current })) filtered[path] = merged;
+			continue;
 		}
+		filtered[path] = value;
 	}
 	return foundry.utils.expandObject(filtered);
 }

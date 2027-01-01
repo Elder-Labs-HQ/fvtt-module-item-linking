@@ -1,20 +1,15 @@
 import { canOverride } from './item-overrides.js';
 import { MODULE_ID, getSetting } from './settings.js';
+import { parsePropertyList } from './utils.js';
 
 const KEEP_PROPERTIES = [];
 let systemImportPromise = null;
 
 export function keepPropertiesOverride(itemData) {
-	const globalExceptions = getSetting('linkPropertyExceptions');
-	if (!canOverride(itemData)) {
-		return [...KEEP_PROPERTIES, ...(globalExceptions !== '' ? globalExceptions.split(',') : [])];
-	}
-	const itemExceptions = itemData.flags?.[MODULE_ID]?.linkPropertyExceptions ?? '';
-	return [
-		...KEEP_PROPERTIES,
-		...(itemExceptions !== '' ? itemExceptions.split(',') : []),
-		...(globalExceptions !== '' ? globalExceptions.split(',') : []),
-	];
+	const globalExceptions = parsePropertyList(getSetting('linkPropertyExceptions'));
+	if (!canOverride(itemData)) return [...KEEP_PROPERTIES, ...globalExceptions];
+	const itemExceptions = parsePropertyList(itemData.flags?.[MODULE_ID]?.linkPropertyExceptions);
+	return [...KEEP_PROPERTIES, ...itemExceptions, ...globalExceptions];
 }
 
 export async function initializeSystemSupport() {

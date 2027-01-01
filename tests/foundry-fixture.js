@@ -85,11 +85,12 @@ export async function fixture() {
 	const settings = { linkHeader: true, linkPropertyExceptions: '', enforceActorsFXs: false };
 	const hooks = new Map();
 	const readyHooks = [];
-	const game = { actors: collection(), items: collection(), scenes: { contents: [] }, user: { id: 'gm', isGM: true }, modules: new Map() };
+	const game = { system: { id: 'dnd5e' }, actors: collection(), items: collection(), scenes: { contents: [] }, user: { id: 'gm', isGM: true }, modules: new Map() };
 	const notifications = [];
 	class Document {
 		getFlag(moduleId, key) { return getProperty(this._source, `flags.${moduleId}.${key}`); }
 		get name() { return this._source.name; }
+		get flags() { return this._source.flags ?? {}; }
 		toDragData() { return { type: this.constructor.name, uuid: this.uuid }; }
 		_createDocumentLink(eventData, { relativeTo, label } = {}) {
 			const uuid = relativeTo && relativeTo === this.parent ? `.Item.${this.id}` : this.uuid;
@@ -157,7 +158,8 @@ export async function fixture() {
 	const keep = vm.runInNewContext(systemSource.match(/export const KEEP = \[[\s\S]*?\];/)[0].replace('export ', '') + '\nKEEP;');
 	const stubs = new Map([
 		['settings.js', { MODULE_ID: 'item-linking', getSetting: (key) => settings[key] }],
-		['system.js', { keepPropertiesOverride: (data) => [...keep, ...(data.flags?.['item-linking']?.linkPropertyExceptions ?? '').split(',').filter(Boolean)] }],
+		['item-overrides.js', { canOverride: () => true }],
+		['systems/dnd5e.js', { KEEP: keep }],
 		['flags.js', {
 			getFlag: (item, key) => item.getFlag('item-linking', key),
 			setFlag: (item, key, value) => item.setFlag('item-linking', key, value),
@@ -170,7 +172,16 @@ export async function fixture() {
 		const stub = [...stubs].find(([suffix]) => url.href.endsWith(`/module/${suffix}`))?.[1];
 		const module = stub ? new vm.SyntheticModule(Object.keys(stub), function () {
 			for (const [key, value] of Object.entries(stub)) this.setExport(key, value);
-		}, { context, identifier: url.href }) : new vm.SourceTextModule(await readFile(url, 'utf8'), { context, identifier: url.href });
+		}, { context, identifier: url.href }) : new vm.SourceTextModule(await readFile(url, 'utf8'), {
+			context,
+			identifier: url.href,
+			importModuleDynamically: async (specifier) => {
+				const imported = await getModule(new URL(specifier, url));
+				if (imported.status === 'unlinked') await imported.link(() => {});
+				if (imported.status === 'linked') await imported.evaluate();
+				return imported;
+			},
+		});
 		modules.set(url.href, module);
 		return module;
 	}
@@ -181,6 +192,7 @@ export async function fixture() {
 		return module.namespace;
 	}
 	const data = await load('link-data.js');
+	await (await load('system.js')).initializeSystemSupport();
 	const resolver = (await load('link-resolver.js')).default;
 	await load('core.js');
 	return { settings, hooks, readyHooks, game, notifications, Actor, Item, TextEditor, documents, data, resolver, load, mergeObject, context };

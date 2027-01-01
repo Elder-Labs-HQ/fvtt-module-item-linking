@@ -67,6 +67,18 @@ export function sleep(ms) {
 }
 
 /**
+ * Splits a comma-separated list of property paths, ignoring surrounding spaces and empty entries.
+ * @param {string} [list] - The comma-separated property paths.
+ * @returns {string[]} - The property paths.
+ */
+export function parsePropertyList(list) {
+	return (list ?? '')
+		.split(',')
+		.map((path) => path.trim())
+		.filter(Boolean);
+}
+
+/**
  * Parses the given object as an array.
  * If the object is a string, it splits it by commas and returns an array.
  * If the object is already an array, it returns the same array.

@@ -23,6 +23,9 @@ export const KEEP = [
 	'system.skills.value',
 	'system.preparation.mode',
 	'system.preparation.prepared',
+	// dnd5e 5.1 replaced `system.preparation` with these two.
+	'system.method',
+	'system.prepared',
 	'system.attuned',
 	'system.levels',
 	'system.advancement',
